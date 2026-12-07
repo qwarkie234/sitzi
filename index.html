@@ -7,7 +7,7 @@
 <style>
 body{
 font-family:Arial;
-max-width:1100px;
+max-width:950px;
 margin:auto;
 padding:20px;
 background:#f2f2f2;
@@ -20,6 +20,7 @@ width:100%;
 margin-bottom:10px;
 padding:6px;
 font-size:16px;
+box-sizing:border-box;
 }
 
 textarea{height:140px;}
@@ -31,6 +32,7 @@ border:none;
 border-radius:8px;
 background:#3a7bd5;
 color:white;
+cursor:pointer;
 }
 
 .board{
@@ -39,28 +41,56 @@ background:#333;
 color:white;
 padding:10px;
 border-radius:6px;
-margin-bottom:10px;
+margin:10px 0;
 }
 
-table{
-width:100%;
-border-spacing:4px;
-table-layout:fixed;
+.grid{
+display:grid;
+grid-template-columns:repeat(9, 1fr);
+gap:6px;
 }
 
-td{
+.cell{
+aspect-ratio:1/1;
 border:2px solid #333;
-height:60px;
+background:white;
+display:flex;
+align-items:center;
+justify-content:center;
 text-align:center;
 font-weight:bold;
-background:white;
-cursor:grab;
+font-size:clamp(11px,1.4vw,16px);
+padding:4px;
+box-sizing:border-box;
+cursor:pointer;
+word-break:break-word;
+user-select:none;
+position:relative;
+}
+
+.cell.locked{
+background:#fff3cd;
+border-color:#d39e00;
+}
+
+.cell.locked::after{
+content:"🔒";
+position:absolute;
+top:2px;
+right:3px;
+font-size:11px;
+}
+
+.cell.empty{
+border:1px dashed #ccc;
+background:#fafafa;
+cursor:default;
 }
 
 /* 🖨️ DRUCK FIX */
 @page{
 size:A4 landscape;
-margin:10mm;
+margin:8mm;
 }
 
 @media print{
@@ -69,6 +99,7 @@ body{
 background:white;
 margin:0;
 padding:0;
+max-width:none;
 }
 
 input,textarea,button,h1{
@@ -76,16 +107,31 @@ display:none;
 }
 
 .board{
-margin:5mm 0;
+margin:4mm 0;
 }
 
-table{
-width:100%;
+.grid{
+max-width:195mm;
+margin:auto;
+gap:4px;
 }
 
-td{
-height:80px;
-font-size:clamp(12px,2vw,22px);
+.cell{
+font-size:12px;
+}
+
+.cell.locked{
+background:white;
+border-color:#333;
+}
+
+.cell.locked::after{
+display:none;
+}
+
+.cell.empty{
+border:none;
+background:transparent;
 }
 
 }
@@ -96,13 +142,13 @@ font-size:clamp(12px,2vw,22px);
 
 <h1>Sitzplan</h1>
 
-<input id="classname" placeholder="Klassenname">
-<textarea id="names" placeholder="Ein Name pro Zeile"></textarea>
+<input id="classname" placeholder="Klassenname" oninput="autoSave()">
+<textarea id="names" placeholder="Ein Name pro Zeile" oninput="autoSave()"></textarea>
 
-<button onclick="generate()">Sitzplan erstellen</button>
+<button onclick="generate()">Plätze zuweisen</button>
 <button onclick="toggleView()">Lehrer-/Schüleransicht</button>
+<button onclick="toggleLayout()">Reihen / Hufeisen</button>
 <button onclick="window.print()">Drucken</button>
-<button onclick="openServices()">Klassendienste</button>
 
 <button onclick="saveFile()">Speichern</button>
 <button onclick="loadFile()">Laden</button>
@@ -112,28 +158,94 @@ font-size:clamp(12px,2vw,22px);
 
 <script>
 
-const cols=8, rows=4, total=32
-let seats=[]
+const cols=9, rows=8, total=72, maxTables=32
+let grid=new Array(total).fill(null)
 let mirrored=false
+let layoutMode="rows"
 let dragged=null
+
+function getLayoutIndices(mode){
+let indices=[]
+if(mode==="horseshoe"){
+// Flanken in Spalte 2 (Index 1) & Spalte 8 (Index 7), Reihen 0-7 = 16 Tische
+for(let r=0;r<rows;r++){
+indices.push(r*cols+1)
+indices.push(r*cols+7)
+}
+// 4x zwei Doppeltische in der Raummitte (Spalten 3 & 4 sowie 6 & 7 -> Indizes 2, 3, 5, 6 in den Reihen 1, 3, 5, 7 = 16 Tische)
+const innerRows=[1, 3, 5, 7]
+const innerCols=[2, 3, 5, 6]
+for(let r of innerRows){
+for(let c of innerCols){
+indices.push(r*cols+c)
+}
+}
+}else{
+// Reihen: 4 Reihen (Zeilen 0, 2, 4, 6), je 4 Tische links (0-3) und 4 rechts (5-8)
+const tableRows=[0, 2, 4, 6]
+const tableCols=[0, 1, 2, 3, 5, 6, 7, 8]
+for(let r of tableRows){
+for(let c of tableCols){
+indices.push(r*cols+c)
+}
+}
+}
+return indices
+}
+
+function initGrid(mode="rows"){
+layoutMode=mode
+grid=new Array(total).fill(null)
+for(let idx of getLayoutIndices(mode)){
+grid[idx]={name:"", locked:false}
+}
+}
+
+function toggleLayout(){
+let nextMode = layoutMode==="rows" ? "horseshoe" : "rows"
+let currentTables=grid.filter(val=>val!==null)
+initGrid(nextMode)
+let activeIndices=getLayoutIndices(nextMode)
+activeIndices.forEach((idx,i)=>{
+if(currentTables[i]){
+grid[idx]=currentTables[i]
+}
+})
+autoSave()
+draw()
+}
 
 function getData(){
 return {
 klasse:classname.value,
 namen:names.value,
-seats:seats,
-stats:JSON.parse(localStorage.getItem("stats")||"{}"),
-history:JSON.parse(localStorage.getItem("history")||"[]")
+grid:grid,
+mirrored:mirrored,
+layoutMode:layoutMode
 }
 }
 
 function setData(data){
 classname.value=data.klasse||""
 names.value=data.namen||""
-seats=data.seats||[]
-localStorage.setItem("stats",JSON.stringify(data.stats||{}))
-localStorage.setItem("history",JSON.stringify(data.history||[]))
-if(seats.length>0) draw()
+mirrored=data.mirrored||false
+layoutMode=data.layoutMode||"rows"
+
+if(Array.isArray(data.grid) && data.grid.length===total && data.grid.filter(v=>v!==null).length===maxTables){
+grid=data.grid.map(cell=>{
+if(cell===null) return null
+if(typeof cell==="string") return {name:cell, locked:false}
+return {name:cell.name||"", locked:!!cell.locked}
+})
+}else{
+initGrid(layoutMode)
+}
+autoSave()
+draw()
+}
+
+function autoSave(){
+localStorage.setItem("sitzplan_auto",JSON.stringify(getData()))
 }
 
 function saveFile(){
@@ -155,66 +267,118 @@ input.click()
 }
 
 function generate(){
-let arr=names.value.split("\n").map(n=>n.trim()).filter(n=>n)
-arr.sort(()=>Math.random()-0.5)
-seats=new Array(total).fill("")
-arr.forEach((n,i)=>seats[i]=n)
+let allNames=names.value.split("\n").map(n=>n.trim()).filter(n=>n)
+let lockedNames=grid.filter(c=>c!==null && c.locked && c.name!=="").map(c=>c.name)
+
+let remainingNames=[...allNames]
+for(let ln of lockedNames){
+let pos=remainingNames.indexOf(ln)
+if(pos!==-1) remainingNames.splice(pos,1)
+}
+remainingNames.sort(()=>Math.random()-0.5)
+
+let unlockedIndices=grid.map((val,idx)=>(val!==null && !val.locked)?idx:-1).filter(idx=>idx!==-1)
+unlockedIndices.forEach((idx,i)=>{
+grid[idx].name=remainingNames[i]||""
+})
+
+autoSave()
 draw()
 }
 
 function toggleView(){
 mirrored=!mirrored
+autoSave()
 draw()
 }
 
 function draw(){
-
 room.innerHTML=""
-if(!mirrored) room.innerHTML+=`<div class="board">TAFEL</div>`
+if(!mirrored){
+let boardTop=document.createElement("div")
+boardTop.className="board"
+boardTop.textContent="TAFEL"
+room.appendChild(boardTop)
+}
 
-let table=document.createElement("table")
+let container=document.createElement("div")
+container.className="grid"
 
-for(let r=0;r<rows;r++){
-let tr=document.createElement("tr")
-
-for(let c=0;c<cols;c++){
-
-let i=r*cols+c
+for(let i=0;i<total;i++){
 let index=mirrored ? total-1-i : i
+let cell=document.createElement("div")
 
-let td=document.createElement("td")
-td.textContent=seats[index]||""
-td.draggable=true
+if(grid[index]!==null){
+cell.className="cell" + (grid[index].locked ? " locked" : "")
+cell.textContent=grid[index].name
+cell.draggable=true
+cell.title="Klicken zum Sperren/Entsperren, Ziehen zum Verschieben"
 
-td.ondragstart=()=>dragged=index
-td.ondragover=e=>e.preventDefault()
-
-td.ondrop=()=>{
-let tmp=seats[index]
-seats[index]=seats[dragged]
-seats[dragged]=tmp
+cell.onclick=()=>{
+grid[index].locked=!grid[index].locked
+autoSave()
 draw()
 }
 
-tr.appendChild(td)
+cell.ondragstart=(e)=>{
+dragged=index
+e.dataTransfer.setData("text/plain", index)
+}
+cell.ondragend=()=>{
+dragged=null
+}
+cell.ondragover=(e)=>{
+e.preventDefault()
+}
+cell.ondrop=(e)=>{
+e.preventDefault()
+if(dragged!==null && dragged!==index && grid[index]!==null){
+let tmp=grid[index]
+grid[index]=grid[dragged]
+grid[dragged]=tmp
+dragged=null
+autoSave()
+draw()
+}
+}
+}else{
+cell.className="cell empty"
+cell.ondragover=(e)=>{
+e.preventDefault()
+}
+cell.ondrop=(e)=>{
+e.preventDefault()
+if(dragged!==null){
+grid[index]=grid[dragged]
+grid[dragged]=null
+dragged=null
+autoSave()
+draw()
+}
+}
 }
 
-table.appendChild(tr)
+container.appendChild(cell)
 }
 
-room.appendChild(table)
+room.appendChild(container)
 
-if(mirrored) room.innerHTML+=`<div class="board">TAFEL</div>`
+if(mirrored){
+let boardBottom=document.createElement("div")
+boardBottom.className="board"
+boardBottom.textContent="TAFEL"
+room.appendChild(boardBottom)
 }
-
-function openServices(){
-localStorage.setItem("tempData",JSON.stringify(getData()))
-window.location.href="dienste.html"
 }
 
 window.onload=function(){
-let data=localStorage.getItem("tempData")
-if(data) setData(JSON.parse(data))
+let saved=localStorage.getItem("sitzplan_auto")
+if(saved){
+setData(JSON.parse(saved))
+}else{
+initGrid("rows")
+draw()
+}
 }
 
 </script>
